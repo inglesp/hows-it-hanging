@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>How's it Hanging?</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #1a1a2e;
+  color: #eee;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100vh;
+  padding: 20px;
+  user-select: none;
+}
+
+h1 {
+  font-size: 1.8rem;
+  margin-bottom: 8px;
+  color: #e0e0e0;
+}
+
+.info-bar {
+  display: flex;
+  gap: 32px;
+  font-size: 1.3rem;
+  margin-bottom: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.info-bar .timer { color: #ff6b6b; font-weight: bold; }
+.info-bar .score { color: #51cf66; font-weight: bold; }
+
+.instruction {
+  font-size: 1.1rem;
+  margin-bottom: 16px;
+  color: #aaa;
+  min-height: 1.4em;
+}
+
+#board {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  width: min(480px, 90vw);
+  height: min(480px, 90vw);
+  border: 3px solid #555;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.square {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: min(48px, 9vw);
+  cursor: pointer;
+  position: relative;
+  transition: background-color 0.15s;
+  line-height: 1;
+}
+
+.square.white-piece {
+  color: #fff;
+  text-shadow:
+    -1px -1px 0 #333,
+     1px -1px 0 #333,
+    -1px  1px 0 #333,
+     1px  1px 0 #333,
+     0   -1px 0 #333,
+     0    1px 0 #333,
+    -1px  0   0 #333,
+     1px  0   0 #333;
+}
+
+.square.black-piece {
+  color: #222;
+}
+
+.square.light { background: #f0d9b5; }
+.square.dark { background: #b58863; }
+.square:hover { filter: brightness(1.1); }
+
+.square.correct {
+  background: #51cf66 !important;
+  transition: background-color 0s;
+}
+.square.wrong {
+  background: #ff6b6b !important;
+  transition: background-color 0s;
+}
+.square.reveal {
+  background: #ffd43b !important;
+  transition: background-color 0s;
+  box-shadow: inset 0 0 0 4px #e03131;
+  animation: pulse-reveal 0.5s ease-in-out 2;
+}
+@keyframes pulse-reveal {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.1); z-index: 1; }
+}
+
+.btn {
+  margin-top: 20px;
+  padding: 14px 40px;
+  font-size: 1.2rem;
+  background: #4c6ef5;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.btn:hover { background: #3b5bdb; }
+
+.feedback {
+  margin-top: 12px;
+  font-size: 1.1rem;
+  min-height: 1.4em;
+  font-weight: 600;
+}
+.feedback.good { color: #51cf66; }
+.feedback.bad { color: #ff6b6b; }
+
+#overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.8);
+  z-index: 10;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+#overlay.active { display: flex; }
+#overlay h2 { font-size: 2rem; margin-bottom: 16px; }
+#overlay .final-score { font-size: 3rem; color: #51cf66; margin-bottom: 8px; }
+#overlay .final-detail { font-size: 1.2rem; color: #aaa; margin-bottom: 24px; }
+</style>
+</head>
+<body>
+
+<h1>How's it Hanging?</h1>
+<div class="info-bar">
+  <div class="timer">⏱ <span id="timer">60</span>s</div>
+  <div class="score">✓ <span id="score">0</span> / <span id="attempts">0</span></div>
+</div>
+<div class="instruction" id="instruction">Click "Start" to begin!</div>
+<div id="board"></div>
+<button class="btn" id="startBtn">Start</button>
+<div class="feedback" id="feedback"></div>
+
+<div id="overlay">
+  <h2>Time's Up!</h2>
+  <div class="final-score" id="finalScore"></div>
+  <div class="final-detail" id="finalDetail"></div>
+  <button class="btn" id="restartBtn">Play Again</button>
+</div>
+
+<script>
+// ─── Constants ───────────────────────────────────────────────────────
+
+const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 1000 };
+
+// Use filled glyphs (U+265x) for both colors — CSS handles the coloring
+const UNICODE = {
+  wk: '\u265A', wq: '\u265B', wr: '\u265C', wb: '\u265D', wn: '\u265E', wp: '\u265F',
+  bk: '\u265A', bq: '\u265B', br: '\u265C', bb: '\u265D', bn: '\u265E', bp: '\u265F',
+};
+
+const KNIGHT_OFFSETS = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+const KING_OFFSETS = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+const DIAG_DIRS = [[-1,-1],[-1,1],[1,-1],[1,1]];
+const ORTH_DIRS = [[-1,0],[1,0],[0,-1],[0,1]];
+
+// Realistic middlegame positions (piece placement only)
+const BASE_POSITIONS = [
+  // Italian Game / Giuoco Piano
+  "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1",
+  "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R",
+  "r1bq1rk1/1pp2ppp/p1np1n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQ1RK1",
+  "r1bq1rk1/pppp1ppp/2n2n2/4p3/1bB1P3/2N2N2/PPPP1PPP/R1BQK2R",
+  "r1bqk2r/ppppbppp/2n2n2/4p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R",
+  // Ruy Lopez
+  "r1bqkb1r/1ppp1ppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQK2R",
+  "r1bq1rk1/2ppbppp/p1n2n2/1p2p3/4P3/1B3N2/PPPP1PPP/RNBQ1RK1",
+  "r1bqk2r/2ppbppp/p1n2n2/1p2p3/4P3/5N2/PPPPBPPP/RNBQK2R",
+  "r2q1rk1/2p1bppp/p1n1bn2/1p1pp3/4P3/1BP2N2/PP1P1PPP/RNBQ1RK1",
+  // Queen's Gambit / QGD
+  "rnbq1rk1/ppp1bppp/4pn2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R",
+  "rnbq1rk1/pp2bppp/2p1pn2/3p4/2PP4/2N1PN2/PP3PPP/R1BQKB1R",
+  "r2q1rk1/pppbbppp/2n1pn2/3p4/3P4/2NBPN2/PPP2PPP/R1BQ1RK1",
+  "r2q1rk1/pp1nbppp/2p1pn2/3p4/2PP4/1PN2N2/P3PPPP/R1BQKB1R",
+  "rnbq1rk1/ppp1bppp/4pn2/3p2B1/2PP4/2N5/PP2PPPP/R2QKBNR",
+  // Slav Defense
+  "r2qkb1r/pp2pppp/2n2n2/3p1b2/3P4/2N2N2/PP2PPPP/R1BQKB1R",
+  "rnbqkb1r/pp3ppp/2p1pn2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R",
+  "r1bqk2r/pp2ppbp/2np1np1/8/3NP3/2N1B3/PPP2PPP/R2QKB1R",
+  // Nimzo-Indian
+  "r1bq1rk1/pppn1ppp/4pn2/3p4/1bPP4/2N1PN2/PP3PPP/R1BQKB1R",
+  "rnbq1rk1/pp3ppp/4pn2/2bp4/3P4/2N1PN2/PP3PPP/R1BQKB1R",
+  "r1b1kb1r/ppqp1ppp/2n1pn2/2p5/4P3/2N2N2/PPPP1PPP/R1BQKB1R",
+  "r1bq1rk1/pp3ppp/2nbpn2/2pp4/3P4/1PN1PN2/PBP2PPP/R2QKB1R",
+  // King's Indian
+  "rnbq1rk1/ppp1ppbp/5np1/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R",
+  "rnbq1rk1/ppp2pbp/3p1np1/4p3/2PPP3/2N2N2/PP2BPPP/R1BQK2R",
+  "r1bq1rk1/ppp1npbp/3p2p1/3Pp3/2P5/2N2N2/PP2PPBP/R1BQK2R",
+  "rnbq1rk1/pp2ppbp/6p1/2pp4/3P4/2N2NP1/PP2PPBP/R1BQK2R",
+  // Sicilian Defense
+  "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R",
+  "rnbqkb1r/pp2pppp/3p1n2/8/3NP3/8/PPP2PPP/RNBQKB1R",
+  "r1bqkb1r/pp3ppp/2n1pn2/2pp4/3P4/2N2NP1/PPP1PP1P/R1BQKB1R",
+  "r1b1kb1r/ppqp1ppp/2n1pn2/8/3NP3/2N5/PPP1BPPP/R1BQK2R",
+  "r1bqk2r/pp2bppp/2n1pn2/3p4/3NP3/2N1B3/PPP2PPP/R2QKB1R",
+  // French Defense
+  "r2qkbnr/ppp2ppp/2n1p3/3pPb2/3P4/5N2/PPP2PPP/RNBQKB1R",
+  "rnbqk2r/ppp2ppp/3bpn2/3p4/3P4/2N2N2/PPP1PPPP/R1BQKB1R",
+  "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2NBPN2/PPP2PPP/R1BQ1RK1",
+  "r1bqk2r/pp3ppp/2nbpn2/2pp4/3PP3/2PB1N2/PP3PPP/RNBQK2R",
+  // Caro-Kann
+  "rnbqkb1r/pp3ppp/2p1pn2/3p4/3PP3/2N5/PPP2PPP/R1BQKBNR",
+  "r1bqkb1r/pp2pppp/2n2n2/2pp4/3PP3/2N5/PPP2PPP/R1BQKBNR",
+  "rn1qkb1r/pp2pppp/2p2n2/3p1b2/3P4/2N2N2/PPP1PPPP/R1BQKB1R",
+  // English Opening
+  "r1bqk2r/pppp1ppp/2n2n2/2b1p3/4P3/2N2N2/PPPP1PPP/R1BQKB1R",
+  "rnbqk2r/ppp1bppp/4pn2/3p4/2PP4/6P1/PP2PPBP/RNBQK1NR",
+  "r1bqk2r/pppp1ppp/2n2n2/4p3/1bP5/2N2NP1/PP1PPP1P/R1BQKB1R",
+  // Scotch Game
+  "r1bqkb1r/pppp1ppp/2n2n2/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R",
+  "r1bqk2r/pppp1ppp/2n2n2/2b1p3/3PP3/2N2N2/PPP2PPP/R1BQKB1R",
+  // Pirc / Modern
+  "rnbqk2r/ppp1ppbp/3p1np1/8/3PP3/2N2N2/PPP2PPP/R1BQKB1R",
+  "rnbq1rk1/ppp1ppbp/3p1np1/8/3PP3/2N2N2/PPP1BPPP/R1BQK2R",
+  "r1bq1rk1/ppp1ppbp/2np1np1/8/3PP3/2N1BN2/PPP2PPP/R2QKB1R",
+  // Symmetrical / misc middlegame
+  "r2q1rk1/pp2bppp/2n1bn2/3pp3/8/1BN1PN2/PPP2PPP/R1BQ1RK1",
+  "rnbqr1k1/ppp2ppp/3b1n2/3p4/3P4/2NB1N2/PPP2PPP/R1BQR1K1",
+  "r2qr1k1/ppp1bppp/2n2n2/3p1b2/3P4/2N1BN2/PPP1BPPP/R2Q1RK1",
+  "r2qk2r/ppp1bppp/2n1bn2/3pp3/4P3/1NN5/PPP1BPPP/R1BQK2R",
+  "r1bqr1k1/ppp2ppp/2n2n2/3p4/1bPP4/2N2N2/PP2PPPP/R1BQKB1R",
+  "r1bq1rk1/ppp2ppp/2n1pn2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R",
+  // Catalan
+  "rnbq1rk1/ppp1bppp/4pn2/3p4/2PP4/5NP1/PP2PPBP/RNBQK2R",
+  "r1bq1rk1/ppp1bppp/2n1pn2/3p4/2PP4/5NP1/PP2PPBP/RNBQ1RK1",
+  "rnbq1rk1/p1p1bppp/1p2pn2/3p4/2PP4/5NP1/PP2PPBP/RNBQ1RK1",
+  // London System
+  "r1bqkb1r/ppp2ppp/2n1pn2/3p4/3P1B2/4PN2/PPP2PPP/RN1QKB1R",
+  "rnbqk2r/ppp1bppp/4pn2/3p4/3P1B2/4PN2/PPP2PPP/RN1QKB1R",
+  "r1bq1rk1/ppp1bppp/2n1pn2/3p4/3P1B2/2N1PN2/PPP2PPP/R2QKB1R",
+  // Grünfeld
+  "rnbqk2r/ppp1ppbp/5np1/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R",
+  "rnbq1rk1/ppp1ppbp/5np1/3P4/3P4/2N2N2/PP2PPPP/R1BQKB1R",
+  // Vienna / Bishop's Opening
+  "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/2N5/PPPP1PPP/R1BQK1NR",
+  "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQ1RK1",
+  // Petroff
+  "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R",
+  "rnbqkb1r/ppp2ppp/3p1n2/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R",
+  // Dutch Defense
+  "rnbqk2r/ppppp1bp/5np1/5p2/2PP4/5NP1/PP2PPBP/RNBQK2R",
+  "rnbq1rk1/ppppp1bp/5np1/5p2/2PP4/2N2NP1/PP2PPBP/R1BQK2R",
+  // Philidor
+  "r1bqkb1r/ppp2ppp/2np1n2/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R",
+  "r1bq1rk1/pppnbppp/3p1n2/4p3/3PP3/2N2N2/PPP1BPPP/R1BQK2R",
+  // Benoni
+  "rnbq1rk1/pp1p1pbp/4pnp1/2pP4/2P5/2N2N2/PP2PPPP/R1BQKB1R",
+  "r1bq1rk1/pp1p1pbp/2n1pnp1/2pP4/2P5/2N2NP1/PP2PPBP/R1BQK2R",
+  // Scandinavian
+  "rnbqkb1r/ppp1pppp/5n2/3p4/3PP3/8/PPP2PPP/RNBQKBNR",
+  "rn1qkb1r/ppp1pppp/5n2/3p2B1/3P4/2N5/PPP1PPPP/R2QKBNR",
+  // Alekhine
+  "rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR",
+  "rnbqkb1r/ppp1pppp/3p4/3nP3/3P4/5N2/PPP2PPP/RNBQKB1R",
+  // Bird's Opening
+  "rnbqkb1r/pppppppp/5n2/8/4pP2/5N2/PPPP2PP/RNBQKB1R",
+];
+
+// ─── Board Logic ─────────────────────────────────────────────────────
+
+function parseFEN(fen) {
+  const board = [];
+  const ranks = fen.split('/');
+  for (const rank of ranks) {
+    const row = [];
+    for (const ch of rank) {
+      if (ch >= '1' && ch <= '8') {
+        for (let i = 0; i < parseInt(ch); i++) row.push(null);
+      } else {
+        const color = ch === ch.toUpperCase() ? 'w' : 'b';
+        const type = ch.toLowerCase();
+        row.push({ type, color });
+      }
+    }
+    board.push(row);
+  }
+  return board;
+}
+
+function boardToFEN(board) {
+  return board.map(row => {
+    let fen = '', empty = 0;
+    for (const cell of row) {
+      if (!cell) { empty++; }
+      else {
+        if (empty) { fen += empty; empty = 0; }
+        fen += cell.color === 'w' ? cell.type.toUpperCase() : cell.type;
+      }
+    }
+    if (empty) fen += empty;
+    return fen;
+  }).join('/');
+}
+
+function inBounds(r, c) { return r >= 0 && r < 8 && c >= 0 && c < 8; }
+
+function getAttackers(board, row, col, byColor) {
+  const attackers = [];
+
+  // Pawns
+  const pawnDir = byColor === 'w' ? 1 : -1; // white pawns attack from below (higher row)
+  for (const dc of [-1, 1]) {
+    const r = row + pawnDir, c = col + dc;
+    if (inBounds(r, c)) {
+      const p = board[r][c];
+      if (p && p.color === byColor && p.type === 'p') attackers.push({ row: r, col: c, ...p });
+    }
+  }
+
+  // Knights
+  for (const [dr, dc] of KNIGHT_OFFSETS) {
+    const r = row + dr, c = col + dc;
+    if (inBounds(r, c)) {
+      const p = board[r][c];
+      if (p && p.color === byColor && p.type === 'n') attackers.push({ row: r, col: c, ...p });
+    }
+  }
+
+  // King
+  for (const [dr, dc] of KING_OFFSETS) {
+    const r = row + dr, c = col + dc;
+    if (inBounds(r, c)) {
+      const p = board[r][c];
+      if (p && p.color === byColor && p.type === 'k') attackers.push({ row: r, col: c, ...p });
+    }
+  }
+
+  // Sliding: bishops/queens on diagonals
+  for (const [dr, dc] of DIAG_DIRS) {
+    for (let i = 1; i < 8; i++) {
+      const r = row + dr * i, c = col + dc * i;
+      if (!inBounds(r, c)) break;
+      const p = board[r][c];
+      if (p) {
+        if (p.color === byColor && (p.type === 'b' || p.type === 'q'))
+          attackers.push({ row: r, col: c, ...p });
+        break;
+      }
+    }
+  }
+
+  // Sliding: rooks/queens on orthogonals
+  for (const [dr, dc] of ORTH_DIRS) {
+    for (let i = 1; i < 8; i++) {
+      const r = row + dr * i, c = col + dc * i;
+      if (!inBounds(r, c)) break;
+      const p = board[r][c];
+      if (p) {
+        if (p.color === byColor && (p.type === 'r' || p.type === 'q'))
+          attackers.push({ row: r, col: c, ...p });
+        break;
+      }
+    }
+  }
+
+  return attackers;
+}
+
+function isHanging(board, row, col) {
+  const piece = board[row][col];
+  if (!piece || piece.type === 'k') return false;
+  const enemyColor = piece.color === 'w' ? 'b' : 'w';
+  const attackers = getAttackers(board, row, col, enemyColor);
+  if (attackers.length === 0) return false;
+  const defenders = getAttackers(board, row, col, piece.color);
+  if (defenders.length === 0) return true;
+  // Attacked by something worth less than the piece
+  const pieceVal = PIECE_VALUE[piece.type];
+  const minAttackerVal = Math.min(...attackers.map(a => PIECE_VALUE[a.type]));
+  if (minAttackerVal < pieceVal) return true;
+  return false;
+}
+
+function findAllHanging(board) {
+  const hanging = [];
+  for (let r = 0; r < 8; r++)
+    for (let c = 0; c < 8; c++)
+      if (isHanging(board, r, c)) hanging.push({ row: r, col: c });
+  return hanging;
+}
+
+// ─── Puzzle Generation ───────────────────────────────────────────────
+
+function cloneBoard(board) {
+  return board.map(row => row.map(cell => cell ? { ...cell } : null));
+}
+
+function randomInt(n) { return Math.floor(Math.random() * n); }
+
+function generatePuzzle() {
+  // Try up to many times to produce a board with exactly 1 hanging piece
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const baseFEN = BASE_POSITIONS[randomInt(BASE_POSITIONS.length)];
+    const board = parseFEN(baseFEN);
+
+    // Check if base already has hanging pieces — skip if so
+    const baseHanging = findAllHanging(board);
+    if (baseHanging.length > 0) {
+      // Try using a base position that already has exactly one hanging piece
+      if (baseHanging.length === 1) {
+        return { board, hanging: baseHanging[0] };
+      }
+      continue;
+    }
+
+    // Strategy: pick a non-pawn, non-king piece and try to make it hanging
+    // by removing one of its defenders
+    const pieces = [];
+    for (let r = 0; r < 8; r++)
+      for (let c = 0; c < 8; c++)
+        if (board[r][c] && board[r][c].type !== 'k' && board[r][c].type !== 'p')
+          pieces.push({ row: r, col: c });
+
+    // Shuffle pieces
+    for (let i = pieces.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [pieces[i], pieces[j]] = [pieces[j], pieces[i]];
+    }
+
+    for (const target of pieces) {
+      const piece = board[target.row][target.col];
+      const enemyColor = piece.color === 'w' ? 'b' : 'w';
+
+      // Method 1: Move an enemy piece to attack this square (from a non-attacking position)
+      const trial = cloneBoard(board);
+      const result = tryAddAttacker(trial, target.row, target.col, enemyColor);
+      if (result) {
+        const hanging = findAllHanging(result);
+        if (hanging.length === 1) {
+          return { board: result, hanging: hanging[0] };
+        }
+      }
+
+      // Method 2: Remove a defender
+      const trial2 = cloneBoard(board);
+      const result2 = tryRemoveDefender(trial2, target.row, target.col, piece.color, enemyColor);
+      if (result2) {
+        const hanging2 = findAllHanging(result2);
+        if (hanging2.length === 1) {
+          return { board: result2, hanging: hanging2[0] };
+        }
+      }
+    }
+  }
+
+  // Fallback: construct a simple position
+  return generateFallbackPuzzle();
+}
+
+function tryAddAttacker(board, targetRow, targetCol, attackerColor) {
+  // Find an enemy piece that doesn't already attack this square, and move it to a square that does
+  const piece = board[targetRow][targetCol];
+  if (!piece) return null;
+
+  // Find candidate enemy pieces (not pawns, not king) to reposition
+  const candidates = [];
+  for (let r = 0; r < 8; r++)
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (p && p.color === attackerColor && p.type !== 'k' && p.type !== 'p')
+        candidates.push({ row: r, col: c, type: p.type });
+    }
+
+  // Shuffle
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+
+  for (const cand of candidates) {
+    // Find squares where this piece type could attack the target
+    const destSquares = findAttackSquares(board, targetRow, targetCol, cand.type, attackerColor);
+    for (let i = destSquares.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [destSquares[i], destSquares[j]] = [destSquares[j], destSquares[i]];
+    }
+
+    for (const dest of destSquares) {
+      if (dest.row === cand.row && dest.col === cand.col) continue;
+      if (board[dest.row][dest.col]) continue; // must be empty
+
+      const trial = cloneBoard(board);
+      trial[cand.row][cand.col] = null;
+      trial[dest.row][dest.col] = { type: cand.type, color: attackerColor };
+      return trial;
+    }
+  }
+  return null;
+}
+
+function tryRemoveDefender(board, targetRow, targetCol, defenderColor, attackerColor) {
+  // First check if the target is attacked at all
+  const attackers = getAttackers(board, targetRow, targetCol, attackerColor);
+  if (attackers.length === 0) return null; // Can't make it hanging without an attacker
+
+  const defenders = getAttackers(board, targetRow, targetCol, defenderColor);
+  if (defenders.length === 0) return null; // Already undefended but somehow not hanging?
+
+  // Remove one defender by moving it to an empty square far away
+  for (const def of defenders) {
+    if (def.type === 'k') continue; // Don't move the king
+
+    const trial = cloneBoard(board);
+    trial[def.row][def.col] = null;
+
+    // Find an empty square to place it that's unlikely to create issues
+    const empties = [];
+    for (let r = 0; r < 8; r++)
+      for (let c = 0; c < 8; c++)
+        if (!trial[r][c]) empties.push({ row: r, col: c });
+
+    for (let i = empties.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [empties[i], empties[j]] = [empties[j], empties[i]];
+    }
+
+    // Just remove the defender entirely (simpler and still realistic-ish for piece counts)
+    // Check if this creates exactly one hanging piece
+    const hanging = findAllHanging(trial);
+    if (hanging.length === 1) return trial;
+
+    // Otherwise, try relocating
+    for (const dest of empties.slice(0, 10)) {
+      const trial2 = cloneBoard(board);
+      trial2[def.row][def.col] = null;
+      trial2[dest.row][dest.col] = { type: def.type, color: defenderColor };
+      const hanging2 = findAllHanging(trial2);
+      if (hanging2.length === 1) return trial2;
+    }
+  }
+  return null;
+}
+
+function findAttackSquares(board, targetRow, targetCol, pieceType, color) {
+  // Returns empty squares from which a piece of this type and color would attack (targetRow, targetCol)
+  const squares = [];
+
+  if (pieceType === 'n') {
+    for (const [dr, dc] of KNIGHT_OFFSETS) {
+      const r = targetRow + dr, c = targetCol + dc;
+      if (inBounds(r, c) && !board[r][c]) squares.push({ row: r, col: c });
+    }
+  }
+
+  if (pieceType === 'b' || pieceType === 'q') {
+    for (const [dr, dc] of DIAG_DIRS) {
+      for (let i = 1; i < 8; i++) {
+        const r = targetRow + dr * i, c = targetCol + dc * i;
+        if (!inBounds(r, c)) break;
+        if (board[r][c]) break; // blocked
+        squares.push({ row: r, col: c });
+      }
+    }
+  }
+
+  if (pieceType === 'r' || pieceType === 'q') {
+    for (const [dr, dc] of ORTH_DIRS) {
+      for (let i = 1; i < 8; i++) {
+        const r = targetRow + dr * i, c = targetCol + dc * i;
+        if (!inBounds(r, c)) break;
+        if (board[r][c]) break;
+        squares.push({ row: r, col: c });
+      }
+    }
+  }
+
+  return squares;
+}
+
+function generateFallbackPuzzle() {
+  // Simple known position with one hanging piece
+  const board = parseFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
+  // Clear some pieces and place a hanging knight
+  board[3][3] = { type: 'n', color: 'w' }; // white knight on d5
+  board[4][4] = { type: 'p', color: 'b' }; // black pawn on e4 — attacks d5? No.
+  // Actually pawn on c6 attacks d5
+  board[2][2] = { type: 'p', color: 'b' }; // black pawn on c6
+  board[2][4] = null; // clear
+  // Make sure knight on d5 is hanging (attacked by pawn on c6, not defended)
+  // Remove pieces that might defend d5
+  board[6][3] = null; // remove white d2 pawn
+  board[7][2] = null; // remove white c1 bishop
+
+  const hanging = findAllHanging(board);
+  if (hanging.length >= 1) {
+    return { board, hanging: hanging[0] };
+  }
+  // Last resort: just return it
+  return { board, hanging: { row: 3, col: 3 } };
+}
+
+// ─── Rendering ───────────────────────────────────────────────────────
+
+const boardEl = document.getElementById('board');
+const timerEl = document.getElementById('timer');
+const scoreEl = document.getElementById('score');
+const attemptsEl = document.getElementById('attempts');
+const instructionEl = document.getElementById('instruction');
+const feedbackEl = document.getElementById('feedback');
+const startBtn = document.getElementById('startBtn');
+const overlay = document.getElementById('overlay');
+const finalScoreEl = document.getElementById('finalScore');
+const finalDetailEl = document.getElementById('finalDetail');
+const restartBtn = document.getElementById('restartBtn');
+
+function squareName(row, col) {
+  return String.fromCharCode(97 + col) + (8 - row);
+}
+
+function pieceName(type) {
+  const names = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+  return names[type] || type;
+}
+
+function renderBoard(board) {
+  boardEl.innerHTML = '';
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const sq = document.createElement('div');
+      sq.className = 'square ' + ((r + c) % 2 === 0 ? 'light' : 'dark');
+      sq.dataset.row = r;
+      sq.dataset.col = c;
+      const piece = board[r][c];
+      if (piece) {
+        sq.textContent = UNICODE[piece.color + piece.type];
+        sq.classList.add(piece.color === 'w' ? 'white-piece' : 'black-piece');
+      }
+      sq.addEventListener('click', handleClick);
+      boardEl.appendChild(sq);
+    }
+  }
+}
+
+function highlightSquare(row, col, cls) {
+  const sq = boardEl.children[row * 8 + col];
+  if (sq) sq.classList.add(cls);
+}
+
+function clearHighlights() {
+  for (const sq of boardEl.children) {
+    sq.classList.remove('correct', 'wrong', 'reveal');
+  }
+}
+
+// ─── Game State ──────────────────────────────────────────────────────
+
+let gameState = 'idle'; // idle, playing, feedback, finished
+let currentPuzzle = null;
+let score = 0;
+let attempts = 0;
+let timeLeft = 60;
+let timerInterval = null;
+let feedbackTimeout = null;
+
+function startGame() {
+  gameState = 'playing';
+  score = 0;
+  attempts = 0;
+  timeLeft = 60;
+  scoreEl.textContent = '0';
+  attemptsEl.textContent = '0';
+  timerEl.textContent = '60';
+  feedbackEl.textContent = '';
+  feedbackEl.className = 'feedback';
+  startBtn.style.display = 'none';
+  overlay.classList.remove('active');
+  instructionEl.textContent = 'Click the piece that is hanging!';
+
+  nextPuzzle();
+
+  timerInterval = setInterval(() => {
+    timeLeft--;
+    timerEl.textContent = timeLeft;
+    if (timeLeft <= 0) {
+      endGame();
+    }
+  }, 1000);
+}
+
+function endGame() {
+  gameState = 'finished';
+  clearInterval(timerInterval);
+  if (feedbackTimeout) clearTimeout(feedbackTimeout);
+  timerEl.textContent = '0';
+  finalScoreEl.textContent = `${score} / ${attempts}`;
+  const pct = attempts > 0 ? Math.round(score / attempts * 100) : 0;
+  finalDetailEl.textContent = `${pct}% accuracy`;
+  overlay.classList.add('active');
+}
+
+function nextPuzzle() {
+  if (gameState !== 'playing') return;
+  clearHighlights();
+  feedbackEl.textContent = '';
+  feedbackEl.className = 'feedback';
+  currentPuzzle = generatePuzzle();
+  renderBoard(currentPuzzle.board);
+}
+
+function handleClick(e) {
+  if (gameState !== 'playing') return;
+  const row = parseInt(e.currentTarget.dataset.row);
+  const col = parseInt(e.currentTarget.dataset.col);
+  const piece = currentPuzzle.board[row][col];
+
+  if (!piece || piece.type === 'k') return; // ignore empty squares and kings
+
+  attempts++;
+  attemptsEl.textContent = attempts;
+  gameState = 'feedback';
+
+  const h = currentPuzzle.hanging;
+  if (row === h.row && col === h.col) {
+    // Correct!
+    score++;
+    scoreEl.textContent = score;
+    highlightSquare(row, col, 'correct');
+    feedbackEl.textContent = 'Correct!';
+    feedbackEl.className = 'feedback good';
+    feedbackTimeout = setTimeout(() => {
+      gameState = 'playing';
+      nextPuzzle();
+    }, 400);
+  } else {
+    // Wrong
+    highlightSquare(row, col, 'wrong');
+    highlightSquare(h.row, h.col, 'reveal');
+    const hp = currentPuzzle.board[h.row][h.col];
+    feedbackEl.textContent = `Wrong — it was the ${pieceName(hp.type)} on ${squareName(h.row, h.col)}`;
+    feedbackEl.className = 'feedback bad';
+    feedbackTimeout = setTimeout(() => {
+      gameState = 'playing';
+      nextPuzzle();
+    }, 1200);
+  }
+}
+
+// ─── Init ────────────────────────────────────────────────────────────
+
+startBtn.addEventListener('click', startGame);
+restartBtn.addEventListener('click', startGame);
+
+// Show starting position on the start screen
+renderBoard(parseFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"));
+</script>
+</body>
+</html>
